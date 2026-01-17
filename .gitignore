@@ -1,0 +1,14 @@
+node_modules/
+npm-debug.log*
+.env
+.DS_Store
+
+# logs
+*.log
+
+# OS / IDE
+.vscode/
+.idea/
+
+# Docker
+**/data/

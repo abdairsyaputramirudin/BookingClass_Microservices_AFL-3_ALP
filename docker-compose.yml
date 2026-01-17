@@ -1,0 +1,155 @@
+services:
+  traefik:
+    image: traefik:v2.11
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.web.address=:80
+      - --api.dashboard=true
+      - --ping=true
+    ports:
+      - "80:80"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - app-net
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.traefik.rule=Host(`traefik.localhost`)
+      - traefik.http.routers.traefik.entrypoints=web
+      - traefik.http.routers.traefik.service=api@internal
+
+  auth-service:
+    build: ./services/auth
+    environment:
+      - PORT=3001
+      - JWT_SECRET=supersecret123
+    networks:
+      - app-net
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.auth.rule=PathPrefix(`/api/auth`)
+      - traefik.http.routers.auth.entrypoints=web
+      - traefik.http.routers.auth.middlewares=strip-auth
+      - traefik.http.middlewares.strip-auth.stripprefix.prefixes=/api/auth
+      - traefik.http.services.auth.loadbalancer.server.port=3001
+
+  class-service:
+    build: ./services/classes
+    environment:
+      - PORT=3002
+    networks:
+      - app-net
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.classes.rule=PathPrefix(`/api/classes`)
+      - traefik.http.routers.classes.entrypoints=web
+      - traefik.http.routers.classes.middlewares=strip-classes,classes-auth
+      - traefik.http.middlewares.strip-classes.stripprefix.prefixes=/api/classes
+      - traefik.http.services.classes.loadbalancer.server.port=3002
+      - traefik.http.middlewares.classes-auth.basicauth.users=admin:$$apr1$$aF62jirT$$D3bSyLS2ayp69W6PaSg89/
+
+  booking-service:
+    build: ./services/bookings
+    environment:
+      - PORT=3003
+      - AUTH_URL=http://auth-service:3001
+      - CLASS_URL=http://class-service:3002
+      - NOTIF_URL=http://notification-service:3004
+    depends_on:
+      - auth-service
+      - class-service
+      - notification-service
+    networks:
+      - app-net
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.bookings.rule=PathPrefix(`/api/bookings`)
+      - traefik.http.routers.bookings.entrypoints=web
+      - traefik.http.routers.bookings.middlewares=strip-bookings
+      - traefik.http.middlewares.strip-bookings.stripprefix.prefixes=/api/bookings
+      - traefik.http.services.bookings.loadbalancer.server.port=3003
+
+  notification-service:
+    build: ./services/notifications
+    environment:
+      - PORT=3004
+    networks:
+      - app-net
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.notifications.rule=PathPrefix(`/api/notifications`)
+      - traefik.http.routers.notifications.entrypoints=web
+      - traefik.http.routers.notifications.middlewares=strip-notifications
+      - traefik.http.middlewares.strip-notifications.stripprefix.prefixes=/api/notifications
+      - traefik.http.routers.notifications.service=notification-svc
+
+      # WS:
+      - traefik.http.routers.ws.rule=PathPrefix(`/ws`)
+      - traefik.http.routers.ws.entrypoints=web
+      - traefik.http.routers.ws.service=notification-svc
+
+      - traefik.http.services.notification-svc.loadbalancer.server.port=3004
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./infra/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    networks:
+      - app-net
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - app-net
+
+  node-exporter:
+    image: prom/node-exporter:latest
+    ports:
+      - "9100:9100"
+    networks:
+      - app-net
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    ports:
+      - "8081:8080"
+    networks:
+      - app-net
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:rw
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+
+  loki:
+    image: grafana/loki:2.9.6
+    command: -config.file=/etc/loki/config.yml
+    volumes:
+      - ./infra/logging/loki-config.yml:/etc/loki/config.yml:ro
+    ports:
+      - "3100:3100"
+    networks:
+      - app-net
+
+  promtail:
+    image: grafana/promtail:2.9.6
+    command: -config.file=/etc/promtail/config.yml
+    volumes:
+      - ./infra/logging/promtail-config.yml:/etc/promtail/config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    depends_on:
+      - loki
+    networks:
+      - app-net
+
+networks:
+  app-net:
+    driver: bridge
